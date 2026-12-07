@@ -1,4 +1,4 @@
-// macOS 窗口。界面用系统自带的 SwiftUI，扫描和删除仍交给同目录的 Python 模块 archive_clean。
+// macOS 窗口。界面用系统自带的 SwiftUI，扫描和删除交给应用包里的 Python 模块 archive_clean。
 import AppKit
 import SwiftUI
 
@@ -160,9 +160,15 @@ enum PythonClient {
         return stderr.isEmpty ? fallback : stderr
     }
 
+    /// 模块打进 .app 后，挪到「应用程序」里也能找到。旧的开发包仍退回应用旁边的项目目录。
     private static func projectRoot() -> URL {
         let bundle = Bundle.main.bundleURL
         if bundle.pathExtension == "app" {
+            let resources = bundle.appendingPathComponent("Contents/Resources", isDirectory: true)
+            let packaged = resources.appendingPathComponent("archive_clean", isDirectory: true)
+            if FileManager.default.fileExists(atPath: packaged.path) {
+                return resources
+            }
             return bundle.deletingLastPathComponent()
         }
         return bundle
@@ -227,19 +233,17 @@ final class CleanerModel: ObservableObject {
     @Published private(set) var inspectedId: String?
     @Published private(set) var warnings: [String] = []
     @Published private(set) var busy = ""
-    @Published private(set) var isLoading = false
-    @Published private(set) var isWorking = false
-    /// 正在删除。这段时间整页盖住，避免继续点其他会话。
-    @Published private(set) var isDeleting = false
+    /// 当前这一次等待。读取、删除、清理都用它，界面上只有一种遮罩。
+    @Published private(set) var loading: LoadingStatus?
     @Published var notice: Notice?
     @Published var cacheDraft: CacheDraft?
     @Published var detail: SessionDetail?
-    @Published private(set) var detailLoading = false
 
     private var loadToken = 0
     private var detailToken = 0
+    private var loadingStack: [LoadingStatus] = []
 
-    var isBusy: Bool { isLoading || isWorking }
+    var isBusy: Bool { loading != nil }
 
     var selectedChats: [Chat] {
         chats.filter { selected.contains($0.id) }
@@ -295,18 +299,29 @@ final class CleanerModel: ObservableObject {
     func clearInspect() {
         inspectedId = nil
         detail = nil
-        detailLoading = false
+    }
+
+    /// 外层已经在等待时不再换文案，避免删除过程中刷新把提示改掉。
+    private func pushLoading(_ status: LoadingStatus) -> Bool {
+        let nested = !loadingStack.isEmpty
+        if !nested {
+            loadingStack.append(status)
+            loading = status
+        }
+        return !nested
+    }
+
+    private func popLoading(_ owned: Bool) {
+        guard owned, !loadingStack.isEmpty else { return }
+        loadingStack.removeLast()
+        loading = loadingStack.last
     }
 
     func reload() async {
         loadToken += 1
         let token = loadToken
-        isLoading = true
-        defer {
-            if token == loadToken {
-                isLoading = false
-            }
-        }
+        let owned = pushLoading(LoadingStatus(title: "正在读取会话"))
+        defer { popLoading(owned) }
         let output = await PythonClient.run(["-m", "archive_clean", "list", "--json"])
         guard token == loadToken else { return }
         switch PythonClient.decode(ListResponse.self, from: output) {
@@ -331,7 +346,6 @@ final class CleanerModel: ObservableObject {
         guard let id = inspectedId, chats.contains(where: { $0.id == id }) else {
             detailToken += 1
             detail = nil
-            detailLoading = false
             return
         }
         if detail?.id != id {
@@ -339,10 +353,10 @@ final class CleanerModel: ObservableObject {
         }
         detailToken += 1
         let token = detailToken
-        detailLoading = true
+        let owned = pushLoading(LoadingStatus(title: "正在读取详情"))
+        defer { popLoading(owned) }
         let output = await PythonClient.run(["-m", "archive_clean", "detail", "--id", id, "--json"])
         guard token == detailToken else { return }
-        detailLoading = false
         switch PythonClient.decode(SessionDetail.self, from: output) {
         case .failure(let message):
             detail = nil
@@ -357,10 +371,10 @@ final class CleanerModel: ObservableObject {
             notice = Notice(title: "暂时不能清理", message: busy)
             return
         }
-        guard !isWorking else { return }
-        isWorking = true
+        guard !isBusy else { return }
+        let owned = pushLoading(LoadingStatus(title: "正在读取缓存"))
         let output = await PythonClient.run(["-m", "archive_clean", "caches", "--json"])
-        isWorking = false
+        popLoading(owned)
         switch PythonClient.decode(CachePreview.self, from: output) {
         case .failure(let message):
             notice = Notice(title: "无法读取缓存", message: message)
@@ -375,9 +389,9 @@ final class CleanerModel: ObservableObject {
     }
 
     func cleanCaches() async {
-        guard !isWorking else { return }
-        isWorking = true
-        defer { isWorking = false }
+        guard !isBusy else { return }
+        let owned = pushLoading(LoadingStatus(title: "正在清理", hint: "请稍候"))
+        defer { popLoading(owned) }
         let output = await PythonClient.run(["-m", "archive_clean", "caches", "--yes", "--json"])
         let outcome = Self.outcome(from: output, doneTitle: "清理完成", emptyTitle: "没有清理", doneLine: "缓存已清理。")
         cacheDraft = nil
@@ -401,17 +415,16 @@ final class CleanerModel: ObservableObject {
 
     /// 删除指定会话。详情页上的「删除此会话」只传当前这一条，不带动其他勾选。
     func deleteIds(_ ids: [String], vacuum: Bool) async {
-        guard !ids.isEmpty, !isWorking else { return }
+        guard !ids.isEmpty, !isBusy else { return }
         if !busy.isEmpty {
             notice = Notice(title: "暂时不能删除", message: busy)
             return
         }
-        isWorking = true
-        isDeleting = true
-        defer {
-            isWorking = false
-            isDeleting = false
-        }
+        let owned = pushLoading(LoadingStatus(
+            title: "正在删除",
+            hint: "请稍候，完成前不能操作其他会话"
+        ))
+        defer { popLoading(owned) }
         var args = ["-m", "archive_clean", "delete", "--yes", "--no-backup", "--json"]
         if vacuum {
             args.append("--vacuum")
@@ -542,6 +555,52 @@ enum CleanupScope: CaseIterable, Identifiable {
     }
 }
 
+/// 读取、删除、清理共用的等待文案。
+struct LoadingStatus: Equatable {
+    var title: String
+    var hint: String = ""
+}
+
+/// 全应用只有这一种等待样式：正中圆角方块，里面是转圈和说明。
+struct LoadingCover: View {
+    var title: String
+    var hint: String = ""
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.28)
+                .ignoresSafeArea()
+            VStack(spacing: 14) {
+                ProgressView()
+                    .controlSize(.large)
+                    .scaleEffect(1.7)
+                    .frame(width: 64, height: 64)
+                Text(title)
+                    .font(.body.weight(.semibold))
+                if !hint.isEmpty {
+                    Text(hint)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(width: 148)
+                }
+            }
+            .frame(width: 220, height: 220)
+            .background(
+                RoundedRectangle(cornerRadius: 36, style: .continuous)
+                    .fill(Color(nsColor: .windowBackgroundColor))
+                    .shadow(color: .black.opacity(0.22), radius: 28, y: 12)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 36, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+            )
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(Rectangle())
+    }
+}
+
 // MARK: - 主界面
 
 struct ContentView: View {
@@ -572,8 +631,8 @@ struct ContentView: View {
             filterOverlay(anchor)
         }
         .overlay {
-            if model.isDeleting {
-                deletingMask
+            if let status = model.loading, model.cacheDraft == nil {
+                LoadingCover(title: status.title, hint: status.hint)
             }
         }
         .toolbar {
@@ -602,11 +661,11 @@ struct ContentView: View {
         .sheet(item: $model.cacheDraft) { draft in
             CacheSheet(
                 preview: draft.preview,
-                isWorking: model.isWorking,
+                isWorking: model.isBusy,
                 onCancel: { model.cacheDraft = nil },
                 onClean: { Task { await model.cleanCaches() } }
             )
-            .interactiveDismissDisabled(model.isWorking)
+            .interactiveDismissDisabled(model.isBusy)
         }
         .alert(model.notice?.title ?? "", isPresented: noticePresented) {
             Button("好", role: .cancel) {}
@@ -624,29 +683,6 @@ struct ContentView: View {
                 }
             }
         )
-    }
-
-    /// 删除过程盖住整个窗口，转圈放在页面中间。
-    private var deletingMask: some View {
-        ZStack {
-            Rectangle()
-                .fill(.black.opacity(0.18))
-                .ignoresSafeArea()
-            VStack(spacing: 14) {
-                ProgressView()
-                    .controlSize(.large)
-                Text("正在删除")
-                    .font(.body.weight(.medium))
-            }
-            .padding(.horizontal, 36)
-            .padding(.vertical, 26)
-            .background(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(.regularMaterial)
-            )
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .contentShape(Rectangle())
     }
 
     private var sidebar: some View {
@@ -679,10 +715,6 @@ struct ContentView: View {
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
             Spacer(minLength: 8)
-            if model.isLoading {
-                ProgressView()
-                    .controlSize(.small)
-            }
             listActionButton(
                 title: "刷新",
                 symbol: "arrow.clockwise",
@@ -893,10 +925,9 @@ struct ContentView: View {
 
     private var sessionScroll: some View {
         ScrollView {
-            if model.isLoading && model.chats.isEmpty {
-                ProgressView("正在读取会话")
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 64)
+            if model.loading != nil && model.chats.isEmpty {
+                Color.clear
+                    .frame(maxWidth: .infinity, minHeight: 240)
             } else if model.chats.isEmpty {
                 ContentUnavailableView(
                     "没有会话",
@@ -1721,10 +1752,6 @@ struct DetailPane: View {
                     SessionInspector(detail: detail)
                         .padding(24)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                } else if model.detailLoading {
-                    ProgressView("正在读取详情")
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 48)
                 }
             }
             .id(inspected.id)
@@ -2125,14 +2152,8 @@ struct CacheSheet: View {
                     .keyboardShortcut(.cancelAction)
                     .disabled(isWorking)
                 Button(action: onClean) {
-                    if isWorking {
-                        ProgressView()
-                            .controlSize(.small)
-                            .frame(width: 36)
-                    } else {
-                        Text("清理")
-                            .frame(minWidth: 64)
-                    }
+                    Text("清理")
+                        .frame(minWidth: 64)
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(isWorking)
@@ -2140,6 +2161,11 @@ struct CacheSheet: View {
         }
         .padding(24)
         .frame(width: 480)
+        .overlay {
+            if isWorking {
+                LoadingCover(title: "正在清理", hint: "请稍候")
+            }
+        }
     }
 
     private var subtitle: String {

@@ -9,7 +9,11 @@ APP="归档清理.app"
 OUT="$APP/Contents/MacOS/ArchiveClean"
 
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp Resources/Info.plist "$APP/Contents/Info.plist"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+# 把清理引擎放进应用包。移到「应用程序」后不再依赖项目目录。
+rm -rf "$APP/Contents/Resources/archive_clean"
+rsync -a --exclude '__pycache__' --exclude '*.pyc' archive_clean "$APP/Contents/Resources/"
 swiftc \
   -swift-version 5 \
   -parse-as-library \
@@ -22,4 +26,13 @@ swiftc \
   Sources/ArchiveCleanerApp.swift
 
 codesign --force --sign - "$APP"
+# 磁盘映像里放好应用和「应用程序」快捷方式，打开后拖过去即可安装。
+DMG="归档清理.dmg"
+STAGE="$(mktemp -d)"
+trap 'rm -rf "$STAGE"' EXIT
+cp -R "$APP" "$STAGE/"
+ln -s /Applications "$STAGE/Applications"
+rm -f "$DMG"
+hdiutil create -volname "归档清理" -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null
 echo "已生成 $APP"
+echo "已生成 $DMG"

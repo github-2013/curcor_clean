@@ -1,0 +1,33 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+env/
+*.egg-info/
+.eggs/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# 本地编译出的应用和安装磁盘映像，不提交
+归档清理.app/
+归档清理.dmg
+
+# Swift 本地构建缓存
+.build/
+.swiftpm/
+DerivedData/
+*.swiftdoc
+*.swiftmodule
