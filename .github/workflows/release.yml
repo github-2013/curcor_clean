@@ -1,0 +1,27 @@
+# 推送 0.0.2 这种不带 v 的版本标签时打包 DMG，并挂到同名 Release。
+# 运行器是 macos-15（arm64）。应用仍按 macosx14.0 编译，macOS 14 可以打开。
+name: release
+
+on:
+  push:
+    tags:
+      - "[0-9]+.[0-9]+.[0-9]+"
+
+permissions:
+  contents: write
+
+jobs:
+  dmg:
+    runs-on: macos-15
+    steps:
+      - name: 取出代码
+        uses: actions/checkout@v4
+
+      - name: 打包 DMG
+        run: ./build.sh
+
+      - name: 上传到 Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: 归档清理.dmg
+          fail_on_unmatched_files: true
