@@ -22,8 +22,8 @@ env/
 htmlcov/
 
 # 本地编译出的应用和安装磁盘映像，不提交
-归档清理.app/
-归档清理.dmg
+Archive Clean.app/
+Archive Clean.dmg
 
 # Swift 本地构建缓存
 .build/

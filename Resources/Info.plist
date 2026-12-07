@@ -18,9 +18,9 @@
   <key>CFBundleIdentifier</key>
   <string>local.cursor-archive-clean</string>
   <key>CFBundleName</key>
-  <string>归档清理</string>
+  <string>Archive Clean</string>
   <key>CFBundleDisplayName</key>
-  <string>归档清理</string>
+  <string>Archive Clean</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>

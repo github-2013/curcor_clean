@@ -23,5 +23,5 @@ jobs:
       - name: 上传到 Release
         uses: softprops/action-gh-release@v2
         with:
-          files: 归档清理.dmg
+          files: "Archive Clean.dmg"
           fail_on_unmatched_files: true

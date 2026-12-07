@@ -498,7 +498,7 @@ struct ArchiveCleanerApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     var body: some Scene {
-        Window("归档清理", id: "main") {
+        Window("Archive Clean", id: "main") {
             ContentView()
                 .tint(Theme.accent)
         }

@@ -24,7 +24,7 @@
 "已删除 %lld 条。" = "Deleted %lld.";
 "没有写入。" = "Nothing was written.";
 "备份：%@" = "Backup: %@";
-"归档清理" = "Archive Clean";
+"Archive Clean" = "Archive Clean";
 "全部" = "All";
 "只看仍打开" = "Open Only";
 "隐藏仍打开" = "Hide Open";

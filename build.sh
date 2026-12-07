@@ -1,11 +1,11 @@
 #!/bin/bash
-# 把 SwiftUI 窗口编译进「归档清理.app」。只链接系统框架，不打包额外运行时。
+# 把 SwiftUI 窗口编译进「Archive Clean.app」。只链接系统框架，不打包额外运行时。
 set -euo pipefail
 cd "$(dirname "$0")"
 
 SDK="$(xcrun --show-sdk-path)"
 ARCH="$(uname -m)"
-APP="归档清理.app"
+APP="Archive Clean.app"
 OUT="$APP/Contents/MacOS/ArchiveClean"
 
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
@@ -30,12 +30,12 @@ swiftc \
 
 codesign --force --sign - "$APP"
 # 磁盘映像里放好应用和「应用程序」快捷方式，打开后拖过去即可安装。
-DMG="归档清理.dmg"
+DMG="Archive Clean.dmg"
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 cp -R "$APP" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
 rm -f "$DMG"
-hdiutil create -volname "归档清理" -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null
+hdiutil create -volname "Archive Clean" -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null
 echo "已生成 $APP"
 echo "已生成 $DMG"
