@@ -9,6 +9,7 @@ import sys
 from typing import Optional
 
 from archive_clean import __version__
+from archive_clean.i18n import tr
 from archive_clean.store import (
     _format_time,
     apply_plan,
@@ -116,7 +117,7 @@ def main(argv: Optional[list] = None) -> int:
         return 2
     except sqlite3.Error as exc:
         # 只留一句原因。完整 traceback 会直接出现在窗口的错误对话框里。
-        message = "无法读取数据库：%s" % exc
+        message = tr("无法读取数据库：%s") % exc
         if getattr(args, "json", False):
             _emit_json({"wrote": False, "blocked": message, "errors": [message], "chats": [], "warnings": [message], "busy": ""})
         else:

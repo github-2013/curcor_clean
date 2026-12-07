@@ -3,7 +3,14 @@
 <plist version="1.0">
 <dict>
   <key>CFBundleDevelopmentRegion</key>
-  <string>zh-Hans</string>
+  <string>en</string>
+  <key>CFBundleLocalizations</key>
+  <array>
+    <string>zh-Hans</string>
+    <string>en</string>
+  </array>
+  <key>LSHasLocalizedDisplayName</key>
+  <true/>
   <key>CFBundleExecutable</key>
   <string>ArchiveClean</string>
   <key>CFBundleIconFile</key>

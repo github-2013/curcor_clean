@@ -154,6 +154,9 @@ def _build_search(path: Path) -> None:
 
 class ArchiveCleanTests(unittest.TestCase):
     def setUp(self) -> None:
+        # 断言的是简体文案。环境里若已指定英文，先拿掉，结束时再放回去。
+        self._saved_lang = os.environ.get("ARCHIVE_CLEAN_LANG")
+        os.environ.pop("ARCHIVE_CLEAN_LANG", None)
         self.temporary = tempfile.TemporaryDirectory()
         self.root = Path(self.temporary.name)
         self.roots = _roots(self.root)
@@ -203,6 +206,10 @@ class ArchiveCleanTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.temporary.cleanup()
+        if self._saved_lang is None:
+            os.environ.pop("ARCHIVE_CLEAN_LANG", None)
+        else:
+            os.environ["ARCHIVE_CLEAN_LANG"] = self._saved_lang
 
     def test_dry_run_writes_nothing(self) -> None:
         plan = build_plan(self.roots)
@@ -333,6 +340,29 @@ class ArchiveCleanTests(unittest.TestCase):
         self.assertIn("仍被打开", result.blocked)
         self.assertTrue((self.roots.sessions / ARCHIVED / "meta.json").is_file())
 
+    def test_blocked_placeholder_title_follows_language(self) -> None:
+        meta = self.roots.sessions / ARCHIVED / "meta.json"
+        payload = json.loads(meta.read_text(encoding="utf-8"))
+        payload["title"] = "未命名会话"
+        meta.write_text(json.dumps(payload), encoding="utf-8")
+        connection = sqlite3.connect(str(self.roots.state_db))
+        connection.execute(
+            "UPDATE composerHeaders SET value = ? WHERE composerId = ?",
+            (json.dumps({"name": "", "composerId": ARCHIVED}), ARCHIVED),
+        )
+        connection.commit()
+        connection.close()
+        os.environ["ARCHIVE_CLEAN_LANG"] = "en"
+        plan = build_plan(self.roots, [ARCHIVED])
+        handle = (self.roots.sessions / ARCHIVED / "session.sqlite").open("rb")
+        try:
+            result = apply_plan(self.roots, plan, backup=False, running=False)
+        finally:
+            handle.close()
+        self.assertFalse(result.wrote)
+        self.assertIn("Untitled Session", result.blocked)
+        self.assertNotIn("未命名会话", result.blocked)
+
     def test_orphan_kv_keeps_session_when_folder_name_differs(self) -> None:
         folder = self.roots.sessions / "ffffffff-ffff-4fff-8fff-ffffffffffff"
         real_id = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
@@ -453,6 +483,20 @@ class ArchiveCleanTests(unittest.TestCase):
         by_id = {item.id: item for item in plan.items}
         self.assertEqual(by_id[ARCHIVED].workspace, "cursor-archive-clean")
         self.assertEqual(by_id[ACTIVE].workspace, "")
+
+    def test_workspace_paths_stay_separate(self) -> None:
+        meta = self.roots.sessions / ARCHIVED / "meta.json"
+        payload = json.loads(meta.read_text(encoding="utf-8"))
+        paths = ["/tmp/demo/cursor-archive-clean", "/tmp/demo/other"]
+        payload["workspacePaths"] = paths
+        meta.write_text(json.dumps(payload), encoding="utf-8")
+        detail = describe_session(self.roots, ARCHIVED)
+        self.assertEqual(detail["workspacePaths"], paths)
+        self.assertEqual(detail["workspace"], "、".join(paths))
+        os.environ["ARCHIVE_CLEAN_LANG"] = "en"
+        detail = describe_session(self.roots, ARCHIVED)
+        self.assertEqual(detail["workspacePaths"], paths)
+        self.assertEqual(detail["workspace"], ", ".join(paths))
 
     def test_child_sessions_stay_off_the_list_and_follow_parent(self) -> None:
         side = "12121212-1212-4121-8121-121212121212"

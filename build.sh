@@ -11,6 +11,8 @@ OUT="$APP/Contents/MacOS/ArchiveClean"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+rm -rf "$APP/Contents/Resources/"*.lproj
+cp -R Resources/*.lproj "$APP/Contents/Resources/"
 # 把清理引擎放进应用包。移到「应用程序」后不再依赖项目目录。
 rm -rf "$APP/Contents/Resources/archive_clean"
 rsync -a --exclude '__pycache__' --exclude '*.pyc' archive_clean "$APP/Contents/Resources/"
@@ -23,6 +25,7 @@ swiftc \
   -framework AppKit \
   -framework SwiftUI \
   -o "$OUT" \
+  Sources/L10n.swift \
   Sources/ArchiveCleanerApp.swift
 
 codesign --force --sign - "$APP"

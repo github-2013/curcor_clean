@@ -100,6 +100,8 @@ struct SessionDetail: Decodable, Identifiable {
     var createdMs: Double
     var updatedMs: Double
     var workspace: String
+    /// 工作区完整路径。界面上逐条缩短成 ~，再按语言拼接。
+    var workspacePaths: [String]
     var messages: Int
     var transcriptLines: Int
     var checkpoints: Int
@@ -146,12 +148,12 @@ enum PythonClient {
     static func decode<T: Decodable>(_ type: T.Type, from output: PythonOutput) -> Parsed<T> {
         let text = output.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let data = text.data(using: .utf8), !text.isEmpty else {
-            return .failure(message(from: output, fallback: "没有读到结果。"))
+            return .failure(message(from: output, fallback: L10n.t("没有读到结果。")))
         }
         do {
             return .success(try JSONDecoder().decode(T.self, from: data))
         } catch {
-            return .failure(message(from: output, fallback: "结果无法解析。"))
+            return .failure(message(from: output, fallback: L10n.t("结果无法解析。")))
         }
     }
 
@@ -182,7 +184,7 @@ enum PythonClient {
             "/opt/homebrew/bin/python3",
         ]
         guard let executable = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
-            return PythonOutput(status: 1, stdout: "", stderr: "找不到可用的 Python。")
+            return PythonOutput(status: 1, stdout: "", stderr: L10n.t("找不到可用的 Python。"))
         }
 
         let process = Process()
@@ -192,6 +194,7 @@ enum PythonClient {
         var environment = ProcessInfo.processInfo.environment
         environment["PYTHONPATH"] = root.path
         environment["PYTHONUNBUFFERED"] = "1"
+        environment["ARCHIVE_CLEAN_LANG"] = Bundle.main.preferredLocalizations.first ?? "zh-Hans"
         process.environment = environment
 
         let token = UUID().uuidString
@@ -217,7 +220,7 @@ enum PythonClient {
             let stderr = String(data: (try? Data(contentsOf: stderrURL)) ?? Data(), encoding: .utf8) ?? ""
             return PythonOutput(status: process.terminationStatus, stdout: stdout, stderr: stderr)
         } catch {
-            return PythonOutput(status: 1, stdout: "", stderr: "无法启动 Python。")
+            return PythonOutput(status: 1, stdout: "", stderr: L10n.t("无法启动 Python。"))
         }
     }
 }
@@ -320,17 +323,17 @@ final class CleanerModel: ObservableObject {
     func reload() async {
         loadToken += 1
         let token = loadToken
-        let owned = pushLoading(LoadingStatus(title: "正在读取会话"))
+        let owned = pushLoading(LoadingStatus(title: L10n.t("正在读取会话")))
         defer { popLoading(owned) }
         let output = await PythonClient.run(["-m", "archive_clean", "list", "--json"])
         guard token == loadToken else { return }
         switch PythonClient.decode(ListResponse.self, from: output) {
         case .failure(let message):
-            notice = Notice(title: "无法读取会话", message: message)
+            notice = Notice(title: L10n.t("无法读取会话"), message: message)
         case .success(let response):
             if output.status != 0 && response.chats.isEmpty {
                 let stderr = output.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-                notice = Notice(title: "无法读取会话", message: stderr.isEmpty ? "无法读取会话。" : stderr)
+                notice = Notice(title: L10n.t("无法读取会话"), message: stderr.isEmpty ? L10n.t("无法读取会话。") : stderr)
             }
             chats = response.chats
             warnings = response.warnings
@@ -353,14 +356,14 @@ final class CleanerModel: ObservableObject {
         }
         detailToken += 1
         let token = detailToken
-        let owned = pushLoading(LoadingStatus(title: "正在读取详情"))
+        let owned = pushLoading(LoadingStatus(title: L10n.t("正在读取详情")))
         defer { popLoading(owned) }
         let output = await PythonClient.run(["-m", "archive_clean", "detail", "--id", id, "--json"])
         guard token == detailToken else { return }
         switch PythonClient.decode(SessionDetail.self, from: output) {
         case .failure(let message):
             detail = nil
-            notice = Notice(title: "无法读取详情", message: message)
+            notice = Notice(title: L10n.t("无法读取详情"), message: message)
         case .success(let value):
             detail = value
         }
@@ -368,20 +371,20 @@ final class CleanerModel: ObservableObject {
 
     func prepareCaches() async {
         if !busy.isEmpty {
-            notice = Notice(title: "暂时不能清理", message: busy)
+            notice = Notice(title: L10n.t("暂时不能清理"), message: busy)
             return
         }
         guard !isBusy else { return }
-        let owned = pushLoading(LoadingStatus(title: "正在读取缓存"))
+        let owned = pushLoading(LoadingStatus(title: L10n.t("正在读取缓存")))
         let output = await PythonClient.run(["-m", "archive_clean", "caches", "--json"])
         popLoading(owned)
         switch PythonClient.decode(CachePreview.self, from: output) {
         case .failure(let message):
-            notice = Notice(title: "无法读取缓存", message: message)
+            notice = Notice(title: L10n.t("无法读取缓存"), message: message)
         case .success(let preview):
             if !preview.busy.isEmpty {
                 busy = preview.busy
-                notice = Notice(title: "暂时不能清理", message: preview.busy)
+                notice = Notice(title: L10n.t("暂时不能清理"), message: preview.busy)
                 return
             }
             cacheDraft = CacheDraft(preview: preview)
@@ -390,10 +393,15 @@ final class CleanerModel: ObservableObject {
 
     func cleanCaches() async {
         guard !isBusy else { return }
-        let owned = pushLoading(LoadingStatus(title: "正在清理", hint: "请稍候"))
+        let owned = pushLoading(LoadingStatus(title: L10n.t("正在清理"), hint: L10n.t("请稍候")))
         defer { popLoading(owned) }
         let output = await PythonClient.run(["-m", "archive_clean", "caches", "--yes", "--json"])
-        let outcome = Self.outcome(from: output, doneTitle: "清理完成", emptyTitle: "没有清理", doneLine: "缓存已清理。")
+        let outcome = Self.outcome(
+            from: output,
+            doneTitle: L10n.t("清理完成"),
+            emptyTitle: L10n.t("没有清理"),
+            doneLine: L10n.t("缓存已清理。")
+        )
         cacheDraft = nil
         await reload()
         if case .success(let response) = PythonClient.decode(WriteResponse.self, from: output),
@@ -402,7 +410,7 @@ final class CleanerModel: ObservableObject {
            removed > 0 {
             notice = Notice(
                 title: outcome.title,
-                message: outcome.message + "\n已清掉 \(removed) 条无主会话记录。"
+                message: outcome.message + "\n" + L10n.t("已清掉 %lld 条无主会话记录。", Int64(removed))
             )
         } else {
             notice = outcome
@@ -417,12 +425,12 @@ final class CleanerModel: ObservableObject {
     func deleteIds(_ ids: [String], vacuum: Bool) async {
         guard !ids.isEmpty, !isBusy else { return }
         if !busy.isEmpty {
-            notice = Notice(title: "暂时不能删除", message: busy)
+            notice = Notice(title: L10n.t("暂时不能删除"), message: busy)
             return
         }
         let owned = pushLoading(LoadingStatus(
-            title: "正在删除",
-            hint: "请稍候，完成前不能操作其他会话"
+            title: L10n.t("正在删除"),
+            hint: L10n.t("请稍候，完成前不能操作其他会话")
         ))
         defer { popLoading(owned) }
         var args = ["-m", "archive_clean", "delete", "--yes", "--no-backup", "--json"]
@@ -437,9 +445,9 @@ final class CleanerModel: ObservableObject {
         let deletedCount = Self.deletedCount(from: output, fallback: ids.count)
         let outcome = Self.outcome(
             from: output,
-            doneTitle: "删除完成",
-            emptyTitle: "没有删除",
-            doneLine: "已删除 \(deletedCount) 条。"
+            doneTitle: L10n.t("删除完成"),
+            emptyTitle: L10n.t("没有删除"),
+            doneLine: L10n.t("已删除 %lld 条。", Int64(deletedCount))
         )
         await reload()
         notice = outcome
@@ -459,11 +467,11 @@ final class CleanerModel: ObservableObject {
         case .success(let response):
             if !response.wrote {
                 let reason = response.blocked.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
-                return Notice(title: emptyTitle, message: reason.isEmpty ? "没有写入。" : reason)
+                return Notice(title: emptyTitle, message: reason.isEmpty ? L10n.t("没有写入。") : reason)
             }
             var lines = [doneLine]
             if let backup = response.backupDir?.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines), !backup.isEmpty {
-                lines.append("备份：\(backup)")
+                lines.append(L10n.t("备份：%@", backup))
             }
             if let errors = response.errors, !errors.isEmpty {
                 lines.append(contentsOf: errors)
@@ -515,11 +523,11 @@ enum OpenFilter: CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .all:
-            return "全部"
+            return L10n.t("全部")
         case .onlyOpen:
-            return "只看仍打开"
+            return L10n.t("只看仍打开")
         case .hideOpen:
-            return "隐藏仍打开"
+            return L10n.t("隐藏仍打开")
         }
     }
 }
@@ -535,22 +543,22 @@ enum CleanupScope: CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .archived:
-            return "已归档"
+            return L10n.t("已归档")
         case .all:
-            return "全部会话"
+            return L10n.t("全部会话")
         case .closed:
-            return "排除仍打开"
+            return L10n.t("排除仍打开")
         }
     }
 
     var detail: String {
         switch self {
         case .archived:
-            return "只包含已经归档的会话"
+            return L10n.t("只包含已经归档的会话")
         case .all:
-            return "归档和未归档都包含"
+            return L10n.t("归档和未归档都包含")
         case .closed:
-            return "会话库正被打开的不包含"
+            return L10n.t("会话库正被打开的不包含")
         }
     }
 }
@@ -668,7 +676,7 @@ struct ContentView: View {
             .interactiveDismissDisabled(model.isBusy)
         }
         .alert(model.notice?.title ?? "", isPresented: noticePresented) {
-            Button("好", role: .cancel) {}
+            Button(L10n.t("好"), role: .cancel) {}
         } message: {
             Text(model.notice?.message ?? "")
         }
@@ -716,9 +724,9 @@ struct ContentView: View {
                 .monospacedDigit()
             Spacer(minLength: 8)
             listActionButton(
-                title: "刷新",
+                title: L10n.t("刷新"),
                 symbol: "arrow.clockwise",
-                help: "重新读取会话"
+                help: L10n.t("重新读取会话")
             ) {
                 Task {
                     await model.reload()
@@ -755,7 +763,7 @@ struct ContentView: View {
         }
         .buttonStyle(.plain)
         .disabled(model.isBusy)
-        .help(help)
+        .help(Text(help))
     }
 
     private var filterButton: some View {
@@ -776,8 +784,8 @@ struct ContentView: View {
         .disabled(model.chats.isEmpty)
         .onHover { filterIconHovered = $0 }
         .anchorPreference(key: FilterAnchorKey.self, value: .bounds) { $0 }
-        .accessibilityLabel("筛选，\(filterSummary)")
-        .help("筛选和排序")
+        .accessibilityLabel(Text(L10n.t("筛选，%@", filterSummary)))
+        .help(Text(L10n.t("筛选和排序")))
     }
 
     @ViewBuilder
@@ -842,7 +850,7 @@ struct ContentView: View {
             .accessibilityLabel(selectionAccessibility)
 
             if model.selected.isEmpty {
-                Text("全选")
+                Text(L10n.t("全选"))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 8)
@@ -851,7 +859,7 @@ struct ContentView: View {
                     .font(.callout.weight(.medium))
                     .lineLimit(1)
                 Spacer(minLength: 8)
-                Button("取消选择") {
+                Button(L10n.t("取消选择")) {
                     model.clearSelection()
                 }
                 .buttonStyle(.plain)
@@ -897,11 +905,11 @@ struct ContentView: View {
     private var selectionAccessibility: String {
         switch displayedSelection {
         case .none:
-            return "全选当前列表"
+            return L10n.t("全选当前列表")
         case .partial:
-            return "已选部分，点按后全选当前列表"
+            return L10n.t("已选部分，点按后全选当前列表")
         case .all:
-            return "取消当前列表的全选"
+            return L10n.t("取消当前列表的全选")
         }
     }
 
@@ -909,9 +917,9 @@ struct ContentView: View {
         let shown = Set(displayedChats.map(\.id))
         let hidden = model.selected.subtracting(shown).count
         if hidden > 0 {
-            return "已选 \(model.selected.count) 条 · \(hidden) 条不在列表中"
+            return L10n.t("已选 %lld 条 · %lld 条不在列表中", Int64(model.selected.count), Int64(hidden))
         }
-        return "已选 \(model.selected.count) 条"
+        return L10n.t("已选 %lld 条", Int64(model.selected.count))
     }
 
     private func toggleDisplayedSelection() {
@@ -929,22 +937,22 @@ struct ContentView: View {
                 Color.clear
                     .frame(maxWidth: .infinity, minHeight: 240)
             } else if model.chats.isEmpty {
-                ContentUnavailableView(
-                    "没有会话",
-                    systemImage: "tray",
-                    description: Text("这台机器上还没有可清理的本地会话。")
-                )
+                ContentUnavailableView {
+                    Label(L10n.t("没有会话"), systemImage: "tray")
+                } description: {
+                    Text(L10n.t("这台机器上还没有可清理的本地会话。"))
+                }
                 .padding(.top, 28)
             } else if displayedChats.isEmpty {
-                ContentUnavailableView(
-                    "没有符合筛选的会话",
-                    systemImage: "line.3.horizontal.decrease.circle",
-                    description: Text("调整筛选后会重新列出。")
-                )
+                ContentUnavailableView {
+                    Label(L10n.t("没有符合筛选的会话"), systemImage: "line.3.horizontal.decrease.circle")
+                } description: {
+                    Text(L10n.t("调整筛选后会重新列出。"))
+                }
                 .padding(.top, 28)
             } else {
                 LazyVStack(alignment: .leading, spacing: 2) {
-                    Text("工作区")
+                    Text(L10n.t("工作区"))
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 8)
@@ -998,7 +1006,7 @@ struct ContentView: View {
     private var workspaceGroups: [WorkspaceGroup] {
         var buckets: [String: [Chat]] = [:]
         for chat in displayedChats {
-            let name = chat.workspace.isEmpty ? "无仓库" : chat.workspace
+            let name = chat.workspace.isEmpty ? L10n.t("无仓库") : chat.workspace
             buckets[name, default: []].append(chat)
         }
         return buckets.map { WorkspaceGroup(id: $0.key, name: $0.key, chats: $0.value) }
@@ -1050,25 +1058,25 @@ struct ContentView: View {
     private var filterSummary: String {
         var parts: [String] = []
         if showArchivedOnly {
-            parts.append("已归档")
+            parts.append(L10n.t("已归档"))
         }
         switch openFilter {
         case .all:
             break
         case .onlyOpen:
-            parts.append("仍打开")
+            parts.append(L10n.t("仍打开"))
         case .hideOpen:
-            parts.append("隐藏仍打开")
+            parts.append(L10n.t("隐藏仍打开"))
         }
-        parts.append(oldestFirst ? "最久未更新" : "最近更新")
+        parts.append(oldestFirst ? L10n.t("最久未更新") : L10n.t("最近更新"))
         return parts.joined(separator: " · ")
     }
 
     private var countLine: String {
         if displayedChats.count == model.chats.count {
-            return "共 \(model.chats.count) 条"
+            return L10n.t("共 %lld 条", Int64(model.chats.count))
         }
-        return "显示 \(displayedChats.count) / \(model.chats.count) 条"
+        return L10n.t("显示 %lld / %lld 条", Int64(displayedChats.count), Int64(model.chats.count))
     }
 
     private var parsedDays: Int {
@@ -1115,14 +1123,14 @@ private struct FilterMenu: View {
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
             menuPanel {
-                menuRow("排序", value: oldestFirst ? "最久未更新" : "最近更新", chevron: true, highlighted: branch == .sort) {
+                menuRow(L10n.t("排序"), value: oldestFirst ? L10n.t("最久未更新") : L10n.t("最近更新"), chevron: true, highlighted: branch == .sort) {
                     branch = .sort
                 } onHover: { hovering in
                     if hovering {
                         show(.sort)
                     }
                 }
-                menuRow("会话库", value: openFilter.title, chevron: true, highlighted: branch == .library) {
+                menuRow(L10n.t("会话库"), value: openFilter.title, chevron: true, highlighted: branch == .library) {
                     branch = .library
                 } onHover: { hovering in
                     if hovering {
@@ -1132,7 +1140,7 @@ private struct FilterMenu: View {
                 Divider()
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
-                menuRow("已归档", checked: showArchivedOnly) {
+                menuRow(L10n.t("已归档"), checked: showArchivedOnly) {
                     showArchivedOnly.toggle()
                 } onHover: { hovering in
                     if hovering {
@@ -1146,10 +1154,10 @@ private struct FilterMenu: View {
                 menuPanel {
                     switch branch {
                     case .sort:
-                        menuRow("最久未更新在前", checked: oldestFirst) {
+                        menuRow(L10n.t("最久未更新在前"), checked: oldestFirst) {
                             oldestFirst = true
                         }
-                        menuRow("最近更新在前", checked: !oldestFirst) {
+                        menuRow(L10n.t("最近更新在前"), checked: !oldestFirst) {
                             oldestFirst = false
                         }
                     case .library:
@@ -1286,9 +1294,9 @@ private struct CursorMenuRow: View {
 
     private var accessibilityText: String {
         if let value {
-            return "\(title)，\(value)"
+            return L10n.t("%1$@，%2$@", title, value)
         }
-        return checked ? "\(title)，已开启" : title
+        return checked ? L10n.t("%@，已开启", title) : title
     }
 }
 
@@ -1312,11 +1320,11 @@ struct ChatRow: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(checked ? "取消勾选 \(chat.title)" : "勾选 \(chat.title)")
+            .accessibilityLabel(Text(checked ? L10n.t("取消勾选 %@", localizedTitle(chat.title)) : L10n.t("勾选 %@", localizedTitle(chat.title))))
 
             Button(action: onInspect) {
                 HStack(alignment: .center, spacing: 12) {
-                    Text(chat.title.isEmpty ? "未命名会话" : chat.title)
+                    Text(localizedTitle(chat.title))
                         .font(.body)
                         .foregroundStyle(.primary)
                         .lineLimit(1)
@@ -1329,7 +1337,7 @@ struct ChatRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("查看 \(chat.title)，\(chat.relativeTime)")
+            .accessibilityLabel(Text(L10n.t("查看 %@，%@", localizedTitle(chat.title), chat.relativeTime)))
         }
         .padding(.leading, 6)
         .padding(.trailing, 10)
@@ -1398,13 +1406,52 @@ func relativeAge(_ updatedMs: Double) -> String {
 func clockText(_ ms: Double) -> String {
     guard ms > 0 else { return "—" }
     let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "zh_CN")
-    formatter.dateFormat = "yyyy-MM-dd HH:mm"
+    formatter.locale = Locale.current
+    formatter.setLocalizedDateFormatFromTemplate("yMMMdHm")
     return formatter.string(from: Date(timeIntervalSince1970: ms / 1000))
+}
+
+/// 列表和详情里的占位标题。用户自己写的标题保持原样。
+func localizedTitle(_ title: String) -> String {
+    let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty {
+        return L10n.t("未命名会话")
+    }
+    switch trimmed {
+    case "未命名会话", "子会话":
+        return L10n.t(trimmed)
+    case "子代理":
+        return L10n.t("单个子代理")
+    default:
+        return trimmed
+    }
+}
+
+func localizedSource(_ source: String) -> String {
+    switch source {
+    case "桌面会话", "旧聊天库":
+        return L10n.t(source)
+    default:
+        return source
+    }
+}
+
+func localizedKind(_ kind: String) -> String {
+    switch kind {
+    case "会话数据", "子代理", "转录", "工具输出", "附件", "其他":
+        return L10n.t(kind)
+    default:
+        return kind
+    }
 }
 
 func byteText(_ bytes: Int) -> String {
     ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+}
+
+func localizedPathList(_ paths: [String]) -> String {
+    let separator = Bundle.main.preferredLocalizations.first == "zh-Hans" ? "、" : ", "
+    return paths.map(homePath).joined(separator: separator)
 }
 
 func homePath(_ path: String) -> String {
@@ -1448,6 +1495,13 @@ struct StatusBanner: View {
 struct SessionInspector: View {
     let detail: SessionDetail
 
+    private var workspaceLine: String {
+        if !detail.workspacePaths.isEmpty {
+            return localizedPathList(detail.workspacePaths)
+        }
+        return detail.workspace.isEmpty ? "" : homePath(detail.workspace)
+    }
+
     private var listedFiles: [SessionFile] {
         detail.files.filter { $0.kind != "子代理" }
     }
@@ -1472,19 +1526,19 @@ struct SessionInspector: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(detail.title.isEmpty ? "未命名会话" : detail.title)
+            Text(localizedTitle(detail.title))
                 .font(.title2.weight(.semibold))
                 .fixedSize(horizontal: false, vertical: true)
-            Text("\(relativeAge(detail.updatedMs)) · \(detail.source)")
+            Text("\(relativeAge(detail.updatedMs)) · \(localizedSource(detail.source))")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
             if detail.inUse {
-                Label("会话库仍被打开", systemImage: "exclamationmark.circle")
+                Label(L10n.t("会话库仍被打开"), systemImage: "exclamationmark.circle")
                     .font(.callout)
                     .foregroundStyle(.orange)
             }
-            if !detail.workspace.isEmpty {
-                Text(homePath(detail.workspace))
+            if !workspaceLine.isEmpty {
+                Text(workspaceLine)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
@@ -1495,21 +1549,21 @@ struct SessionInspector: View {
 
     private var facts: some View {
         LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
-            StatTile(title: "占用", valueText: byteText(detail.totalBytes), symbol: "internaldrive")
-            StatTile(title: "文件", valueText: detail.truncated ? "\(detail.files.count)+" : "\(detail.files.count)", symbol: "doc")
-            StatTile(title: "转录", valueText: "\(detail.transcriptLines)", symbol: "text.bubble")
-            StatTile(title: "子代理", valueText: "\(detail.subagents.count)", symbol: "person.2")
-            StatTile(title: "回合", valueText: "\(detail.turns)", symbol: "arrow.triangle.2.circlepath")
+            StatTile(title: L10n.t("占用"), valueText: byteText(detail.totalBytes), symbol: "internaldrive")
+            StatTile(title: L10n.t("文件"), valueText: detail.truncated ? "\(detail.files.count)+" : "\(detail.files.count)", symbol: "doc")
+            StatTile(title: L10n.t("转录"), valueText: "\(detail.transcriptLines)", symbol: "text.bubble")
+            StatTile(title: L10n.t("子代理"), valueText: "\(detail.subagents.count)", symbol: "person.2")
+            StatTile(title: L10n.t("回合"), valueText: "\(detail.turns)", symbol: "arrow.triangle.2.circlepath")
             StatTile(title: "agentKv", valueText: byteText(detail.blobBytes), symbol: "square.stack.3d.up")
         }
     }
 
     private var subagents: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("子代理")
+            Text(L10n.t("子代理"))
                 .font(.subheadline.weight(.semibold))
             if detail.subagents.isEmpty {
-                Text("没有子代理会话。")
+                Text(L10n.t("没有子代理会话。"))
                     .font(.callout)
                     .foregroundStyle(.secondary)
             } else {
@@ -1520,7 +1574,7 @@ struct SessionInspector: View {
                         }
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(alignment: .firstTextBaseline) {
-                                Text(child.title.isEmpty ? "子代理" : child.title)
+                                Text(localizedTitle(child.title.isEmpty ? "子代理" : child.title))
                                     .lineLimit(2)
                                 Spacer(minLength: 8)
                                 Text(relativeAge(child.updatedMs))
@@ -1543,19 +1597,19 @@ struct SessionInspector: View {
 
     private var files: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("文件")
+            Text(L10n.t("文件"))
                 .font(.subheadline.weight(.semibold))
             Text(fileSummary)
                 .font(.caption)
                 .foregroundStyle(.secondary)
             if listedFiles.isEmpty {
-                Text("没有单独的文件。")
+                Text(L10n.t("没有单独的文件。"))
                     .font(.callout)
                     .foregroundStyle(.secondary)
             } else {
                 ForEach(fileGroups, id: \.0) { kind, rows in
                     VStack(alignment: .leading, spacing: 0) {
-                        Text(kind)
+                        Text(localizedKind(kind))
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 12)
@@ -1574,7 +1628,7 @@ struct SessionInspector: View {
                                         .font(.callout.monospacedDigit())
                                         .foregroundStyle(.secondary)
                                 }
-                                Text("创建 \(clockText(file.createdMs)) · 修改 \(clockText(file.updatedMs))")
+                                Text(L10n.t("创建 %@ · 修改 %@", clockText(file.createdMs), clockText(file.updatedMs)))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                 Text(homePath(file.path))
@@ -1595,10 +1649,10 @@ struct SessionInspector: View {
 
     private var touched: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("改动过的文件")
+            Text(L10n.t("改动过的文件"))
                 .font(.subheadline.weight(.semibold))
             if detail.touched.isEmpty {
-                Text("没有检查点记录。")
+                Text(L10n.t("没有检查点记录。"))
                     .font(.callout)
                     .foregroundStyle(.secondary)
             } else {
@@ -1611,7 +1665,7 @@ struct SessionInspector: View {
                             Text((file.path as NSString).lastPathComponent)
                                 .lineLimit(1)
                             Spacer(minLength: 8)
-                            Text(file.exists ? byteText(file.bytes) : "已不在")
+                            Text(file.exists ? byteText(file.bytes) : L10n.t("已不在"))
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(.secondary)
                         }
@@ -1633,27 +1687,31 @@ struct SessionInspector: View {
     private var fileSummary: String {
         let created = clockText(detail.createdMs)
         let updated = clockText(detail.updatedMs)
-        var parts = ["创建 \(created)", "更新 \(updated)", "共 \(byteText(detail.totalBytes))"]
+        var parts = [
+            L10n.t("创建 %@", created),
+            L10n.t("更新 %@", updated),
+            L10n.t("共 %@", byteText(detail.totalBytes)),
+        ]
         if detail.messages > 0 {
-            parts.append("\(detail.messages) 条消息")
+            parts.append(L10n.t("%lld 条消息", Int64(detail.messages)))
         }
         if detail.checkpoints > 0 {
-            parts.append("\(detail.checkpoints) 个检查点")
+            parts.append(L10n.t("%lld 个检查点", Int64(detail.checkpoints)))
         }
         if detail.prompts > 0 {
-            parts.append("\(detail.prompts) 条提示")
+            parts.append(L10n.t("%lld 条提示", Int64(detail.prompts)))
         }
         if detail.blobCount > 0 {
-            parts.append("\(detail.blobCount) 个 agentKv 块")
+            parts.append(L10n.t("%lld 个 agentKv 块", Int64(detail.blobCount)))
         }
         if detail.truncated {
-            parts.append("文件较多，只列出前 \(detail.files.count) 个")
+            parts.append(L10n.t("文件较多，只列出前 %lld 个", Int64(detail.files.count)))
         }
         return parts.joined(separator: " · ")
     }
 
     private func subagentMeta(_ child: SubagentInfo) -> String {
-        var parts = [byteText(child.bytes), "\(child.messages) 条", "创建 \(clockText(child.createdMs))"]
+        var parts = [byteText(child.bytes), L10n.t("%lld 条", Int64(child.messages)), L10n.t("创建 %@", clockText(child.createdMs))]
         if !child.path.isEmpty {
             parts.append(homePath(child.path))
         }
@@ -1704,8 +1762,8 @@ struct DetailPane: View {
         .safeAreaPadding(.top, 4)
         .background(Color(nsColor: .windowBackgroundColor))
         .alert(confirmTitle, isPresented: $confirmDelete) {
-            Button("取消", role: .cancel) {}
-            Button("删除", role: .destructive) {
+            Button(L10n.t("取消"), role: .cancel) {}
+            Button(L10n.t("删除"), role: .destructive) {
                 Task { await model.deleteSelected(vacuum: vacuum) }
             }
         } message: {
@@ -1719,17 +1777,17 @@ struct DetailPane: View {
                 Button {
                     model.clearInspect()
                 } label: {
-                    Label("返回清理", systemImage: "chevron.backward")
+                    Label(L10n.t("返回清理"), systemImage: "chevron.backward")
                         .font(.callout.weight(.medium))
                         .foregroundStyle(Theme.accent)
                 }
                 .buttonStyle(.plain)
-                .help("回到清理面板")
+                .help(Text(L10n.t("回到清理面板")))
                 Spacer(minLength: 8)
                 Button {
                     requestDeleteOne()
                 } label: {
-                    Text("删除此会话")
+                    Text(L10n.t("删除此会话"))
                         .font(.callout.weight(.medium))
                         .foregroundStyle(Color.white)
                         .padding(.horizontal, 12)
@@ -1741,7 +1799,7 @@ struct DetailPane: View {
                 }
                 .buttonStyle(.plain)
                 .allowsHitTesting(!model.isBusy)
-                .help("只删除正在查看的这一条，以及它的子会话")
+                .help(Text(L10n.t("只删除正在查看的这一条，以及它的子会话")))
             }
             .padding(.horizontal, 24)
             .padding(.top, 16)
@@ -1757,9 +1815,9 @@ struct DetailPane: View {
             .id(inspected.id)
             .defaultScrollAnchor(.top)
         }
-        .alert("删除这条会话？", isPresented: $confirmInspected) {
-            Button("取消", role: .cancel) {}
-            Button("删除", role: .destructive) {
+        .alert(Text(L10n.t("删除这条会话？")), isPresented: $confirmInspected) {
+            Button(L10n.t("取消"), role: .cancel) {}
+            Button(L10n.t("删除"), role: .destructive) {
                 let id = inspected.id
                 Task { await model.deleteIds([id], vacuum: false) }
             }
@@ -1771,19 +1829,19 @@ struct DetailPane: View {
     private func requestDeleteOne() {
         guard !model.isBusy else { return }
         if !model.busy.isEmpty {
-            model.notice = Notice(title: "暂时不能删除", message: model.busy)
+            model.notice = Notice(title: L10n.t("暂时不能删除"), message: model.busy)
             return
         }
         confirmInspected = true
     }
 
     private func singleDeleteMessage(_ chat: Chat) -> String {
-        let raw = chat.title.isEmpty ? "未命名会话" : chat.title
+        let raw = localizedTitle(chat.title)
         let title = raw.count > 24 ? String(raw.prefix(24)) + "…" : raw
         if chat.inUse {
-            return "「\(title)」的会话库仍被打开。若退出前仍被占用，这次删除会被拦住。子会话会一起删除，不能从应用里恢复。"
+            return L10n.t("「%@」的会话库仍被打开。若退出前仍被占用，这次删除会被拦住。子会话会一起删除，不能从应用里恢复。", title)
         }
-        return "将删除「\(title)」，子会话会一起删除。不能从应用里恢复。"
+        return L10n.t("将删除「%@」，子会话会一起删除。不能从应用里恢复。", title)
     }
 
     private var actionBar: some View {
@@ -1792,7 +1850,7 @@ struct DetailPane: View {
             Button {
                 requestDelete()
             } label: {
-                Text(chosen.isEmpty ? "删除" : "删除 \(chosen.count) 条")
+                Text(chosen.isEmpty ? L10n.t("删除") : L10n.t("删除 %lld 条", Int64(chosen.count)))
                     .font(.body.weight(.medium))
                     .foregroundStyle(deleteLooksIdle ? Theme.dangerInk : Color.white)
                     .frame(minWidth: 148)
@@ -1819,37 +1877,40 @@ struct DetailPane: View {
     }
 
     private var confirmTitle: String {
-        "删除 \(chosen.count) 条会话？"
+        if chosen.count == 1 {
+            return L10n.t("删除这条会话？")
+        }
+        return L10n.t("删除 %lld 条会话？", Int64(chosen.count))
     }
 
     private var confirmMessage: String {
         if inUseCount > 0 {
-            return "其中 \(inUseCount) 条的会话库仍被打开。若退出前仍被占用，这次删除会被拦住。删除后不能从应用里恢复。"
+            return L10n.t("其中 %lld 条的会话库仍被打开。若退出前仍被占用，这次删除会被拦住。删除后不能从应用里恢复。", Int64(inUseCount))
         }
-        return "删除后不能从应用里恢复。"
+        return L10n.t("删除后不能从应用里恢复。")
     }
 
     private func requestDelete() {
         guard !model.isBusy else { return }
         if chosen.isEmpty {
-            model.notice = Notice(title: "还没有勾选会话", message: emptySelectionMessage)
+            model.notice = Notice(title: L10n.t("还没有勾选会话"), message: emptySelectionMessage)
             return
         }
         if !model.busy.isEmpty {
-            model.notice = Notice(title: "暂时不能删除", message: model.busy)
+            model.notice = Notice(title: L10n.t("暂时不能删除"), message: model.busy)
             return
         }
         confirmDelete = true
     }
 
     private var emptySelectionMessage: String {
-        let viewing = "点标题只是查看，勾选左侧圆圈后才能删除。"
+        let viewing = L10n.t("点标题只是查看，勾选左侧圆圈后才能删除。")
         guard let chat = model.inspectedChat else {
-            return "当前条件没有勾上会话。可以改天数或范围，也可以在左侧勾选。"
+            return L10n.t("当前条件没有勾上会话。可以改天数或范围，也可以在左侧勾选。")
         }
-        let raw = chat.title.isEmpty ? "未命名会话" : chat.title
+        let raw = localizedTitle(chat.title)
         let title = raw.count > 24 ? String(raw.prefix(24)) + "…" : raw
-        return "正在查看的「\(title)」还没有勾选。\(viewing)"
+        return L10n.t("正在查看的「%@」还没有勾选。%@", title, viewing)
     }
 }
 
@@ -1868,16 +1929,16 @@ private struct CleanupPanel: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("清理会话")
+                    Text(L10n.t("清理会话"))
                         .font(.title2.weight(.semibold))
-                    Text("超过下面天数，并且落在所选范围里的会话会被勾上。点左侧标题只查看文件和子代理。")
+                    Text(L10n.t("超过下面天数，并且落在所选范围里的会话会被勾上。点左侧标题只查看文件和子代理。"))
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("距上次更新超过")
+                    Text(L10n.t("距上次更新超过"))
                         .font(.subheadline.weight(.medium))
                     HStack(spacing: 8) {
                         TextField("7", text: $daysText)
@@ -1885,10 +1946,12 @@ private struct CleanupPanel: View {
                             .multilineTextAlignment(.center)
                             .textFieldStyle(.roundedBorder)
                             .monospacedDigit()
-                        Stepper("天数", value: days, in: 1...3650)
-                            .labelsHidden()
-                            .fixedSize()
-                        Text("天")
+                        Stepper(value: days, in: 1...3650) {
+                            Text(L10n.t("天数"))
+                        }
+                        .labelsHidden()
+                        .fixedSize()
+                        Text(days.wrappedValue == 1 ? L10n.t("天.one") : L10n.t("天"))
                             .foregroundStyle(.secondary)
                         Spacer(minLength: 0)
                     }
@@ -1896,7 +1959,7 @@ private struct CleanupPanel: View {
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("范围")
+                    Text(L10n.t("范围"))
                         .font(.subheadline.weight(.medium))
                     VStack(spacing: 0) {
                         ForEach(Array(CleanupScope.allCases.enumerated()), id: \.element.id) { index, scope in
@@ -1911,42 +1974,44 @@ private struct CleanupPanel: View {
 
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text("将删除")
+                        Text(L10n.t("将删除"))
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                         Text("\(chosenCount)")
                             .font(.system(size: 40, weight: .semibold, design: .rounded))
                             .monospacedDigit()
-                        Text("条")
+                        Text(chosenCount == 1 ? L10n.t("条.one") : L10n.t("条"))
                             .font(.title3)
                             .foregroundStyle(.secondary)
                     }
                     if inUseCount > 0 {
-                        Label("其中 \(inUseCount) 条的会话库仍被打开，删除会被拦住", systemImage: "exclamationmark.circle")
+                        Label(L10n.t("其中 %lld 条的会话库仍被打开，删除会被拦住", Int64(inUseCount)), systemImage: "exclamationmark.circle")
                             .font(.callout)
                             .foregroundStyle(.orange)
                     }
                     if hiddenSelectedCount > 0 {
-                        Text("其中 \(hiddenSelectedCount) 条不在当前列表里。左侧筛选只影响显示，不改变删除范围。")
+                        Text(L10n.t("其中 %lld 条不在当前列表里。左侧筛选只影响显示，不改变删除范围。", Int64(hiddenSelectedCount)))
                             .font(.callout)
                             .foregroundStyle(.orange)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    Text("左侧圆圈可以增减。改天数或范围后，按新条件重新勾选。")
+                    Text(L10n.t("左侧圆圈可以增减。改天数或范围后，按新条件重新勾选。"))
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     VStack(alignment: .leading, spacing: 8) {
-                        NoteRow(symbol: "checkmark.circle", text: "没勾选的会话保持不动。")
-                        NoteRow(symbol: "arrow.down.right", text: "子会话会随父会话一起删除。")
-                        NoteRow(symbol: "square.stack.3d.up", text: "agentKv 哈希块不在这一步删除。")
-                        NoteRow(symbol: "clock.arrow.circlepath", text: "删除后不能从应用里恢复。")
+                        NoteRow(symbol: "checkmark.circle", text: L10n.t("没勾选的会话保持不动。"))
+                        NoteRow(symbol: "arrow.down.right", text: L10n.t("子会话会随父会话一起删除。"))
+                        NoteRow(symbol: "square.stack.3d.up", text: L10n.t("agentKv 哈希块不在这一步删除。"))
+                        NoteRow(symbol: "clock.arrow.circlepath", text: L10n.t("删除后不能从应用里恢复。"))
                     }
                     .padding(.top, 4)
-                    Toggle("删除后压缩数据库", isOn: $vacuum)
-                        .toggleStyle(.checkbox)
-                        .disabled(model.isBusy)
-                        .padding(.top, 4)
+                    Toggle(isOn: $vacuum) {
+                        Text(L10n.t("删除后压缩数据库"))
+                    }
+                    .toggleStyle(.checkbox)
+                    .disabled(model.isBusy)
+                    .padding(.top, 4)
                 }
 
                 if !model.selectedChats.isEmpty {
@@ -1956,16 +2021,16 @@ private struct CleanupPanel: View {
                 Divider()
 
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("清理缓存")
+                    Text(L10n.t("清理缓存"))
                         .font(.title3.weight(.semibold))
-                    Text("清掉可重建缓存、无主会话记录和 state.vscdb.backup。不删除会话。")
+                    Text(L10n.t("清掉可重建缓存、无主会话记录和 state.vscdb.backup。不删除会话。"))
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Button {
                         Task { await model.prepareCaches() }
                     } label: {
-                        Label("清理缓存", systemImage: "externaldrive")
+                        Label(L10n.t("清理缓存"), systemImage: "externaldrive")
                             .font(.callout.weight(.medium))
                             .foregroundStyle(.primary)
                             .padding(.horizontal, 12)
@@ -1977,7 +2042,7 @@ private struct CleanupPanel: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(model.isBusy)
-                    .help("清理可重建缓存和无主会话记录")
+                    .help(Text(L10n.t("清理可重建缓存和无主会话记录")))
                 }
             }
             .padding(24)
@@ -2014,7 +2079,7 @@ private struct CleanupPanel: View {
 
     private var chosenPreview: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("已勾选")
+            Text(L10n.t("已勾选"))
                 .font(.subheadline.weight(.semibold))
             VStack(spacing: 0) {
                 let preview = Array(model.selectedChats.prefix(6))
@@ -2023,7 +2088,7 @@ private struct CleanupPanel: View {
                         Divider().padding(.leading, 12)
                     }
                     HStack(spacing: 8) {
-                        Text(chat.title.isEmpty ? "未命名会话" : chat.title)
+                        Text(localizedTitle(chat.title))
                             .lineLimit(1)
                         Spacer(minLength: 8)
                         Text(chat.relativeTime)
@@ -2036,7 +2101,7 @@ private struct CleanupPanel: View {
             }
             .background(cardFill)
             if model.selectedChats.count > 6 {
-                Text("还有 \(model.selectedChats.count - 6) 条")
+                Text(L10n.t("还有 %lld 条", Int64(model.selectedChats.count - 6)))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -2131,7 +2196,7 @@ struct CacheSheet: View {
                     .frame(width: 36, height: 36)
                     .background(Circle().fill(Theme.accent.opacity(0.12)))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("清理可重建缓存")
+                    Text(L10n.t("清理可重建缓存"))
                         .font(.headline)
                     Text(subtitle)
                         .font(.subheadline)
@@ -2141,18 +2206,18 @@ struct CacheSheet: View {
 
             targetList
 
-            Text("不删除设置、登录数据和正在使用的数据库。")
+            Text(L10n.t("不删除设置、登录数据和正在使用的数据库。"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
             HStack {
                 Spacer()
-                Button("取消", action: onCancel)
+                Button(L10n.t("取消"), action: onCancel)
                     .keyboardShortcut(.cancelAction)
                     .disabled(isWorking)
                 Button(action: onClean) {
-                    Text("清理")
+                    Text(L10n.t("清理"))
                         .frame(minWidth: 64)
                 }
                 .buttonStyle(.borderedProminent)
@@ -2163,23 +2228,23 @@ struct CacheSheet: View {
         .frame(width: 480)
         .overlay {
             if isWorking {
-                LoadingCover(title: "正在清理", hint: "请稍候")
+                LoadingCover(title: L10n.t("正在清理"), hint: L10n.t("请稍候"))
             }
         }
     }
 
     private var subtitle: String {
         if preview.targets.isEmpty {
-            return "只清理已经没有对应会话的旧记录"
+            return L10n.t("只清理已经没有对应会话的旧记录")
         }
         let size = ByteCountFormatter.string(fromByteCount: Int64(totalBytes), countStyle: .file)
-        return "\(preview.targets.count) 项，约 \(size)"
+        return L10n.t("%lld 项，约 %@", Int64(preview.targets.count), size)
     }
 
     @ViewBuilder
     private var targetList: some View {
         if preview.targets.isEmpty {
-            Text("没有缓存目录。仍会清掉没有对应会话的旧记录。")
+            Text(L10n.t("没有缓存目录。仍会清掉没有对应会话的旧记录。"))
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)

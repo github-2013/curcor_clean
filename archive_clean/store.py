@@ -22,6 +22,8 @@ from pathlib import Path
 from typing import Iterable, Optional
 from urllib.parse import quote
 
+from .i18n import display_title, join_names, more_label, tr
+
 UUID_RE_TEXT = (
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
     r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
@@ -161,10 +163,10 @@ def storage_busy(roots: Roots) -> str:
             open_labels.append(label)
     workspace_open = _open_workspace_dbs(roots)
     if workspace_open:
-        open_labels.append("工作区数据库")
+        open_labels.append(tr("工作区数据库"))
     if not open_labels:
         return ""
-    return "数据库正在被占用（%s）。请完全退出 Grok Build 后再删除。" % "、".join(open_labels)
+    return tr("数据库正在被占用（%s）。请完全退出 Grok Build 后再删除。") % join_names(open_labels)
 
 
 def _file_is_open(path: Path) -> bool:
@@ -252,11 +254,11 @@ def build_plan(
         wanted = {item_id for item_id in only_ids}
         unknown = wanted.difference(item.id for item in pool)
         if unknown:
-            raise ValueError("这些会话不存在，工具不会删除：" + ", ".join(sorted(unknown)))
+            raise ValueError(tr("这些会话不存在，工具不会删除：") + ", ".join(sorted(unknown)))
         chosen = [item for item in pool if item.id in wanted]
     elif older_than_days is not None:
         if older_than_days < 0:
-            raise ValueError("天数不能为负。")
+            raise ValueError(tr("天数不能为负。"))
         cutoff = int(time.time() * 1000) - older_than_days * 86_400_000
         chosen = [item for item in pool if item.updated_ms and item.updated_ms < cutoff]
     elif include_active:
@@ -294,28 +296,28 @@ def render_plan(plan: Plan) -> str:
 
 def apply_plan(roots: Roots, plan: Plan, backup: bool = True, vacuum: bool = False, running: Optional[bool] = None) -> Result:
     if not plan.items:
-        return Result(wrote=False, blocked="没有可删除的会话。")
+        return Result(wrote=False, blocked=tr("没有可删除的会话。"))
     if plan.warnings and roots.state_db.is_file() and _schema_problem(roots):
         return Result(wrote=False, blocked=plan.warnings[0])
     if running is None:
         running = bool(storage_busy(roots))
     if running:
-        return Result(wrote=False, blocked=storage_busy(roots) or "Grok Build 正在运行。退出应用后才能删除。")
+        return Result(wrote=False, blocked=storage_busy(roots) or tr("Grok Build 正在运行。退出应用后才能删除。"))
     try:
         plan.items.extend(_child_items(roots, plan.ids))
     except sqlite3.Error as exc:
-        return Result(wrote=False, blocked="无法读取 state.vscdb：%s" % exc, errors=[str(exc)])
+        return Result(wrote=False, blocked=tr("无法读取 state.vscdb：%s") % exc, errors=[str(exc)])
     for item in plan.items:
         if item.id in KEEP_IDS or not UUID_RE.match(item.id):
-            return Result(wrote=False, blocked="拒绝删除保留项或非法 id：%s" % item.id)
+            return Result(wrote=False, blocked=tr("拒绝删除保留项或非法 id：%s") % item.id)
     open_sessions = _open_session_labels(roots, plan.items)
     if open_sessions:
-        shown = "、".join(open_sessions[:3])
+        shown = join_names(open_sessions[:3])
         if len(open_sessions) > 3:
-            shown += " 等 %d 条" % len(open_sessions)
+            shown += more_label(len(open_sessions), 3)
         return Result(
             wrote=False,
-            blocked="这些会话的会话库仍被打开（%s）。请完全退出 Grok Build 后再删除。" % shown,
+            blocked=tr("这些会话的会话库仍被打开（%s）。请完全退出 Grok Build 后再删除。") % shown,
         )
 
     backup_dir = ""
@@ -323,7 +325,7 @@ def apply_plan(roots: Roots, plan: Plan, backup: bool = True, vacuum: bool = Fal
         try:
             backup_dir = str(_write_backup(roots, plan))
         except (OSError, sqlite3.Error) as exc:
-            return Result(wrote=False, blocked="备份失败，没有删除：%s" % exc, errors=[str(exc)])
+            return Result(wrote=False, blocked=tr("备份失败，没有删除：%s") % exc, errors=[str(exc)])
 
     removed_kv = 0
     try:
@@ -331,7 +333,7 @@ def apply_plan(roots: Roots, plan: Plan, backup: bool = True, vacuum: bool = Fal
     except Exception as exc:
         return Result(
             wrote=False,
-            blocked="数据库未修改：%s" % exc,
+            blocked=tr("数据库未修改：%s") % exc,
             backup_dir=backup_dir,
             errors=[str(exc)],
         )
@@ -341,7 +343,7 @@ def apply_plan(roots: Roots, plan: Plan, backup: bool = True, vacuum: bool = Fal
         try:
             _vacuum(roots.state_db)
         except Exception as exc:
-            errors.append("压缩数据库失败：%s" % exc)
+            errors.append(tr("压缩数据库失败：%s") % exc)
     return Result(
         wrote=True,
         backup_dir=backup_dir,
@@ -391,7 +393,7 @@ def clean_caches(roots: Roots, running: Optional[bool] = None) -> Result:
     if running is None:
         running = bool(storage_busy(roots))
     if running:
-        return Result(wrote=False, blocked=storage_busy(roots) or "Grok Build 正在运行。退出应用后再清缓存。")
+        return Result(wrote=False, blocked=storage_busy(roots) or tr("Grok Build 正在运行。退出应用后再清缓存。"))
     errors: list[str] = []
     removed_any = False
     for target in cache_targets(roots):
@@ -399,15 +401,15 @@ def clean_caches(roots: Roots, running: Optional[bool] = None) -> Result:
             _remove_tree(target.path, [roots.app_support])
             removed_any = True
         except OSError as exc:
-            errors.append("%s：%s" % (target.label, exc))
+            errors.append(tr("%s：%s") % (target.label, exc))
     orphan_removed = 0
     try:
         orphan_removed = _delete_orphan_kv(roots)
         removed_any = removed_any or orphan_removed > 0
     except sqlite3.Error as exc:
-        errors.append("无主会话记录未清理：%s" % exc)
+        errors.append(tr("无主会话记录未清理：%s") % exc)
     if not removed_any and not errors:
-        return Result(wrote=False, blocked="没有可清理的缓存。")
+        return Result(wrote=False, blocked=tr("没有可清理的缓存。"))
     return Result(wrote=removed_any, removed_kv=orphan_removed, errors=errors)
 
 
@@ -415,16 +417,16 @@ def vacuum_database(roots: Roots, running: Optional[bool] = None) -> Result:
     if running is None:
         running = bool(storage_busy(roots))
     if running:
-        return Result(wrote=False, blocked=storage_busy(roots) or "Grok Build 正在运行。退出应用后再压缩。")
+        return Result(wrote=False, blocked=storage_busy(roots) or tr("Grok Build 正在运行。退出应用后再压缩。"))
     if not roots.state_db.is_file():
-        return Result(wrote=False, blocked="找不到 state.vscdb。")
+        return Result(wrote=False, blocked=tr("找不到 state.vscdb。"))
     problem = _schema_problem(roots)
     if problem:
         return Result(wrote=False, blocked=problem)
     try:
         _vacuum(roots.state_db)
     except Exception as exc:
-        return Result(wrote=False, blocked="压缩数据库失败：%s" % exc, errors=[str(exc)])
+        return Result(wrote=False, blocked=tr("压缩数据库失败：%s") % exc, errors=[str(exc)])
     return Result(wrote=True)
 
 
@@ -471,7 +473,7 @@ def _scan_composer(roots: Roots) -> tuple[list[Item], str]:
     try:
         connection = _connect(roots.state_db, readonly=True)
     except sqlite3.Error as exc:
-        return [], "无法读取 state.vscdb：%s" % exc
+        return [], tr("无法读取 state.vscdb：%s") % exc
     try:
         columns = {row[1] for row in connection.execute("PRAGMA table_info(composerHeaders)")}
         query = "SELECT composerId, lastUpdatedAt, isArchived, 0, value FROM composerHeaders"
@@ -505,7 +507,7 @@ def _scan_composer(roots: Roots) -> tuple[list[Item], str]:
                 )
             )
     except sqlite3.Error as exc:
-        return [], "无法读取 state.vscdb：%s" % exc
+        return [], tr("无法读取 state.vscdb：%s") % exc
     finally:
         connection.close()
     return items, ""
@@ -663,18 +665,18 @@ def _schema_problem(roots: Roots) -> str:
     try:
         connection = _connect(roots.state_db, readonly=True)
     except sqlite3.Error as exc:
-        return "无法读取 state.vscdb：%s" % exc
+        return tr("无法读取 state.vscdb：%s") % exc
     try:
         tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         if "composerHeaders" not in tables:
-            return "state.vscdb 没有 composerHeaders，已停止写入。"
+            return tr("state.vscdb 没有 composerHeaders，已停止写入。")
         columns = {row[1] for row in connection.execute("PRAGMA table_info(composerHeaders)")}
         if "composerId" not in columns or "isArchived" not in columns:
-            return "composerHeaders 缺少 isArchived，已停止写入。"
+            return tr("composerHeaders 缺少 isArchived，已停止写入。")
         if "cursorDiskKV" not in tables:
-            return "state.vscdb 没有 cursorDiskKV，已停止写入。"
+            return tr("state.vscdb 没有 cursorDiskKV，已停止写入。")
     except sqlite3.Error as exc:
-        return "无法读取 state.vscdb：%s" % exc
+        return tr("无法读取 state.vscdb：%s") % exc
     finally:
         connection.close()
     return ""
@@ -735,11 +737,11 @@ def _unrooted_project(roots: Roots, session_id: str) -> Optional[Path]:
 def describe_session(roots: Roots, session_id: str) -> dict:
     """一条会话的子代理和占用的文件。只读，不删除。"""
     if not UUID_RE.match(session_id):
-        raise ValueError("非法会话 id。")
+        raise ValueError(tr("非法会话 id。"))
     found = scan(roots)
     item = next((chat for chat in found.chats if chat.id == session_id), None)
     if item is None:
-        raise ValueError("这个会话不存在。")
+        raise ValueError(tr("这个会话不存在。"))
     meta = _read_session_meta(item)
     files, total_bytes, truncated = _session_files(item)
     stats = _session_database_stats(item.session_dir)
@@ -752,6 +754,7 @@ def describe_session(roots: Roots, session_id: str) -> dict:
         "createdMs": int(meta.get("createdAtMs") or 0),
         "updatedMs": item.updated_ms,
         "workspace": _workspace_text(meta),
+        "workspacePaths": _workspace_paths(meta),
         "messages": int(item.message_count),
         "transcriptLines": _transcript_message_count(item),
         "checkpoints": int(item.checkpoint_count or stats["checkpoints"]),
@@ -778,11 +781,15 @@ def _read_session_meta(item: Item) -> dict:
     return payload if isinstance(payload, dict) else {}
 
 
-def _workspace_text(meta: dict) -> str:
+def _workspace_paths(meta: dict) -> list[str]:
     paths = meta.get("workspacePaths")
     if not isinstance(paths, list):
-        return ""
-    return "、".join(str(path) for path in paths if isinstance(path, str) and path)
+        return []
+    return [str(path) for path in paths if isinstance(path, str) and path]
+
+
+def _workspace_text(meta: dict) -> str:
+    return join_names(_workspace_paths(meta))
 
 
 def _workspace_label(meta: dict) -> str:
@@ -1506,7 +1513,7 @@ def _open_session_labels(roots: Roots, items: list[Item]) -> list[str]:
             continue
         seen.add(key)
         if _session_is_in_use(directory):
-            labels.append(item.title or item.id)
+            labels.append(display_title(item.title) if item.title else item.id)
     return labels
 
 
@@ -1520,12 +1527,12 @@ def _scrub_workspaces(roots: Roots, ids: list[str]) -> list[str]:
         if not database.is_file():
             continue
         if _file_is_open(database):
-            errors.append("工作区数据库正在被占用，未修改：%s" % child.name)
+            errors.append(tr("工作区数据库正在被占用，未修改：%s") % child.name)
             continue
         try:
             connection = _connect(database, readonly=False)
         except sqlite3.Error as exc:
-            errors.append("工作区数据库未修改：%s：%s" % (child.name, exc))
+            errors.append(tr("工作区数据库未修改：%s：%s") % (child.name, exc))
             continue
         try:
             row = connection.execute(
@@ -1549,7 +1556,7 @@ def _scrub_workspaces(roots: Roots, ids: list[str]) -> list[str]:
                 connection.commit()
         except (sqlite3.Error, json.JSONDecodeError) as exc:
             connection.rollback()
-            errors.append("工作区数据库未修改：%s：%s" % (child.name, exc))
+            errors.append(tr("工作区数据库未修改：%s：%s") % (child.name, exc))
         finally:
             connection.close()
     return errors
@@ -1573,7 +1580,7 @@ def _delete_files(roots: Roots, plan: Plan) -> list[str]:
             try:
                 _remove_tree(target, allowed)
             except OSError as exc:
-                errors.append("目录仍在，记录已经删掉，下次打开可能再次出现：%s：%s" % (target, exc))
+                errors.append(tr("目录仍在，记录已经删掉，下次打开可能再次出现：%s：%s") % (target, exc))
         project = item.project_dir_if_empty
         if project is not None:
             try:
@@ -1588,7 +1595,7 @@ def _remove_tree(path: Path, allowed_roots: list[Path]) -> None:
         return
     checked = _assert_under(path, allowed_roots)
     if checked.is_symlink():
-        raise OSError("拒绝删除符号链接")
+        raise OSError(tr("拒绝删除符号链接"))
     if checked.is_dir():
         shutil.rmtree(checked)
     else:
@@ -1611,13 +1618,13 @@ def _assert_under(path: Path, allowed_roots: list[Path]) -> Path:
             continue
         root_resolved = root.resolve()
         if resolved == root_resolved:
-            raise OSError("拒绝删除根目录 %s" % root)
+            raise OSError(tr("拒绝删除根目录 %s") % root)
         try:
             resolved.relative_to(root_resolved)
             return resolved
         except ValueError:
             continue
-    raise OSError("路径不在会话目录内：%s" % path)
+    raise OSError(tr("路径不在会话目录内：%s") % path)
 
 
 def _put_item(connection: sqlite3.Connection, schema: str, key: str, original: object, text: str) -> None:
